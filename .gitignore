@@ -1,0 +1,7 @@
+# Installed PHP builds and runtime state - everything here is reproducible
+# via `pvm install`, and `current` is a junction that must not be committed.
+/versions/
+/current
+/hashes.json
+
+*.zip
