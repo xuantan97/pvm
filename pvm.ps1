@@ -290,6 +290,14 @@ function Invoke-Setup {
     New-Item -ItemType Directory -Force -Path $VersionsDir | Out-Null
     New-Item -ItemType Directory -Force -Path $SharedConf | Out-Null
 
+    # Backfill for versions installed before per-version conf.d existed.
+    $backfilled = 0
+    foreach ($d in @(Get-ChildItem $VersionsDir -Directory -ErrorAction SilentlyContinue)) {
+        $vc = Join-Path $d.FullName 'conf.d'
+        if (-not (Test-Path $vc)) { New-Item -ItemType Directory -Force -Path $vc | Out-Null; $backfilled++ }
+    }
+    if ($backfilled -gt 0) { Write-Ok "created conf.d for $backfilled existing version(s)" }
+
     $starter = Join-Path $SharedConf '00-shared.ini'
     if (-not (Test-Path $starter)) {
         Set-Content -Path $starter -Value $SharedConfTemplate -Encoding ASCII
@@ -569,9 +577,33 @@ function Invoke-Doctor {
     }
 
     Write-Step 'Config'
+    $expected = "$SharedConf;$(Join-Path $CurrentLink 'conf.d')"
     $scanSession = $env:PHP_INI_SCAN_DIR
-    if ($scanSession) { Write-Host "    PHP_INI_SCAN_DIR = $scanSession" }
-    else { Write-Warn2 'PHP_INI_SCAN_DIR not set in this console - shared conf.d will be ignored' }
+    $scanStored = [Environment]::GetEnvironmentVariable('PHP_INI_SCAN_DIR', 'User')
+
+    if (-not $scanSession) {
+        Write-Warn2 'PHP_INI_SCAN_DIR not set in this console - shared conf.d ignored'
+        Write-Warn2 'run: pvm setup'
+    } elseif ($scanSession -ne $expected) {
+        # A console started before setup keeps whatever the variable was then.
+        # The stored value being right while this one is wrong means exactly that.
+        Write-Host "    PHP_INI_SCAN_DIR = $scanSession" -ForegroundColor Red
+        Write-Warn2 "expected         = $expected"
+        if ($scanStored -eq $expected) {
+            Write-Warn2 'stored value is correct - THIS CONSOLE is stale, open a new one'
+        } else {
+            Write-Warn2 'stored value is wrong too - run: pvm setup'
+        }
+    } else {
+        Write-Ok "PHP_INI_SCAN_DIR = $scanSession"
+    }
+
+    if (Test-Path $SharedConf) {
+        $files = @(Get-ChildItem $SharedConf -Filter '*.ini' -ErrorAction SilentlyContinue)
+        Write-Host "    shared conf.d  : $($files.Count) .ini file(s) in $SharedConf"
+    } else {
+        Write-Warn2 "shared conf.d missing: $SharedConf - run: pvm setup"
+    }
 
     if ($target) {
         # Ask php itself what it actually parsed, rather than inferring it.
