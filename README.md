@@ -101,6 +101,52 @@ After extraction, `php.ini` is generated from `php.ini-production` with `extensi
 pointed at the version's own `ext\`, and the common extensions enabled when their DLL is
 actually present.
 
+## Configuration
+
+Each version gets its **own** `php.ini`, plus there is one **shared** `conf.d` applied to
+all of them. Both, not either — sharing a single `php.ini` outright does not work.
+
+```
+C:\php\conf.d\                        shared by every version
+C:\php\versions\8.4.24\php.ini        generated per version
+C:\php\versions\8.4.24\conf.d\        overrides for this version only
+```
+
+`setup` sets `PHP_INI_SCAN_DIR` to `C:\php\conf.d;C:\php\current\conf.d`. PHP parses them
+left to right and the last value of a directive wins, so precedence is:
+
+```
+version php.ini  <  shared conf.d  <  that version's conf.d
+```
+
+The second path goes through the junction, so it follows `pvm use` automatically.
+
+**Why one shared `php.ini` is not an option.** A directive that is valid in one version can
+be fatal in another. `track_errors` is fine in 7.4 and removed in PHP 8, and PHP 8 does not
+ignore it:
+
+```
+PHP Fatal error: Directive 'track_errors' is no longer available in PHP
+```
+
+php.exe refuses to start at all. `extension_dir` is version-specific by definition, and
+`extension=` lines belong in the per-version `php.ini` — repeating them in the shared
+`conf.d` produces `Module already loaded` warnings, and which extensions exist differs
+between versions anyway.
+
+So keep the shared `conf.d` to directives that exist in every version you run —
+`memory_limit`, `date.timezone`, `upload_max_filesize`, `max_execution_time`. Anything
+version-specific goes in that version's own `conf.d`. The seeded `00-shared.ini` spells
+this out.
+
+`PHP_INI_SCAN_DIR` is a single machine-wide variable, so whoever writes it last wins.
+scoop's PHP manifests set it too; `setup` replaces the value and prints the old one rather
+than overwriting silently. If you keep a scoop PHP around, it will start reading pvm's
+`conf.d` instead of its own.
+
+`pvm doctor` prints the variable and then asks php.exe via `php --ini` which files it
+actually parsed, so you can see the real result rather than the intended one.
+
 ## When `php -v` disagrees with `pvm use`
 
 Almost always another `php.exe` earlier on `PATH` — a scoop shim, Laravel Herd, XAMPP or

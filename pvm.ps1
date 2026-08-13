@@ -51,6 +51,10 @@ $VersionsDir = Join-Path $Root 'versions'
 $CurrentLink = Join-Path $Root 'current'
 $HashStore = Join-Path $Root 'hashes.json'
 
+# Settings shared by every version. Kept out of the per-version php.ini because
+# that file is regenerated on install and is version-specific by nature.
+$SharedConf = Join-Path $Root 'conf.d'
+
 $ReleasesIndex = 'https://windows.php.net/downloads/releases/'
 $ArchivesIndex = 'https://downloads.php.net/~windows/releases/archives/'
 $Sha256Sums = 'https://windows.php.net/downloads/releases/sha256sum.txt'
@@ -253,10 +257,46 @@ function Initialize-PhpIni {
 
     Set-Content -Path (Join-Path $Dir 'php.ini') -Value $ini -Encoding ASCII
     Write-Ok "php.ini created; enabled: $($enabled -join ', ')"
+
+    # Per-version overrides. Parsed after the shared conf.d, so this wins.
+    New-Item -ItemType Directory -Force -Path (Join-Path $Dir 'conf.d') | Out-Null
 }
+
+$SharedConfTemplate = @'
+; Shared by every PHP version pvm manages. Parsed after each version's own
+; php.ini, so anything set here wins over it.
+;
+; SAFE here - directives that exist in every version you use:
+;   memory_limit = 512M
+;   date.timezone = Asia/Ho_Chi_Minh
+;   upload_max_filesize = 64M
+;   post_max_size = 64M
+;   max_execution_time = 120
+;
+; NOT safe here:
+;
+;   extension=...   the per-version php.ini already enables these, and enabling
+;                   twice emits "Module already loaded". Which extensions exist
+;                   also differs between versions.
+;   extension_dir   must point at each version's own ext\ directory.
+;   directives removed in a later PHP, e.g. track_errors: valid in 7.4 but a
+;                   FATAL startup error on PHP 8 - php.exe refuses to run at all.
+;
+; For anything version-specific use versions\<version>\conf.d\ instead; that
+; directory is parsed last and overrides this file.
+'@
 
 function Invoke-Setup {
     New-Item -ItemType Directory -Force -Path $VersionsDir | Out-Null
+    New-Item -ItemType Directory -Force -Path $SharedConf | Out-Null
+
+    $starter = Join-Path $SharedConf '00-shared.ini'
+    if (-not (Test-Path $starter)) {
+        Set-Content -Path $starter -Value $SharedConfTemplate -Encoding ASCII
+        Write-Ok "shared config seeded: $starter"
+    } else {
+        Write-Ok "shared config kept: $starter"
+    }
 
     $target = if ($System) { 'Machine' } else { 'User' }
     if ($System -and -not (Test-Admin)) {
@@ -294,6 +334,27 @@ function Invoke-Setup {
     $shadow = @($rest | Where-Object { Test-Path (Join-Path $_ 'php.exe') })
     if ($shadow.Count -gt 0) {
         Write-Warn2 "other php.exe found on PATH (now outranked): $($shadow -join ', ')"
+    }
+
+    # Order matters: PHP parses these left to right and the last value of a
+    # directive wins, so the active version's own conf.d overrides the shared one.
+    # The second path resolves through the junction, so it follows `pvm use`.
+    $scan = "$SharedConf;$(Join-Path $CurrentLink 'conf.d')"
+    $prevScan = [Environment]::GetEnvironmentVariable('PHP_INI_SCAN_DIR', $target)
+
+    if ($prevScan -eq $scan) {
+        Write-Ok 'PHP_INI_SCAN_DIR already correct'
+    } else {
+        # Other PHP installers claim this variable too - scoop's php manifests set
+        # it via env_set. Leaving theirs in place would make pvm's PHP read another
+        # installation's config, so it is replaced, but never silently.
+        if ($prevScan) {
+            Write-Warn2 "PHP_INI_SCAN_DIR was set by something else, replacing it:"
+            Write-Warn2 "  old: $prevScan"
+        }
+        [Environment]::SetEnvironmentVariable('PHP_INI_SCAN_DIR', $scan, $target)
+        Write-Ok "PHP_INI_SCAN_DIR = $scan"
+        Write-Warn2 'this env var applies to every php.exe on the machine, not just pvm''s'
     }
 
     Write-Host ''
@@ -505,6 +566,31 @@ function Invoke-Doctor {
         $v = [Environment]::GetEnvironmentVariable('Path', $scope)
         $has = $v -and (@($v -split ';') -contains $CurrentLink)
         if ($has) { Write-Ok "$scope : present" } else { Write-Host "    $scope : absent" -ForegroundColor DarkGray }
+    }
+
+    Write-Step 'Config'
+    $scanSession = $env:PHP_INI_SCAN_DIR
+    if ($scanSession) { Write-Host "    PHP_INI_SCAN_DIR = $scanSession" }
+    else { Write-Warn2 'PHP_INI_SCAN_DIR not set in this console - shared conf.d will be ignored' }
+
+    if ($target) {
+        # Ask php itself what it actually parsed, rather than inferring it.
+        $prev = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $ini = & (Join-Path $CurrentLink 'php.exe') --ini
+            foreach ($line in $ini) {
+                if ($line -match 'Loaded Configuration File|Scan this dir|additional \.ini files') {
+                    Write-Host "    $($line.Trim())"
+                } elseif ($line -match '^\s+\S+\.ini,?\s*$') {
+                    Write-Host "      $($line.Trim())" -ForegroundColor DarkGray
+                }
+            }
+        } catch {
+        } finally {
+            $ErrorActionPreference = $prev
+            $global:LASTEXITCODE = 0
+        }
     }
 
     Write-Step 'Every php.exe reachable, in resolution order'

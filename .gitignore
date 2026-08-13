@@ -5,3 +5,5 @@
 /hashes.json
 
 *.zip
+/conf.d/
+
